@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Greenwich Point Beach</title>
+<style>
+  body { margin: 0; background: #f4f7f8; color: #1d2b33; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  [role=tablist] { border-bottom: 1px solid #c8d3d8; }
+  [role=tab] { font: inherit; font-weight: 600; color: #0b6078; background: none; border: 0;
+    border-bottom: 3px solid #0b6078; padding: 8px 16px; }
+  section { background: #fff; border: 1px solid #dbe3e6; border-radius: 8px; padding: 16px; margin-top: 16px; }
+  p { margin: 0; }
+  .temp { font-size: 32px; font-weight: 600; line-height: 1.3; }
+  .note { color: #566871; font-size: 14px; margin-top: 8px; }
+  .error { color: #a32020; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 8px 8px 0; border-bottom: 1px solid #e6ecee; }
+  thead th { font-size: 14px; color: #566871; }
+  tbody th { padding-top: 16px; }
+  td:nth-child(2) { white-space: nowrap; }
+  tr.low td { font-weight: 600; }
+  a { color: #0b6078; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Greenwich Point (Todd's Point) Beach</h1>
+  <div role="tablist">
+    <button role="tab" id="tab" aria-selected="true" aria-controls="panel">Beach</button>
+  </div>
+  <div role="tabpanel" id="panel" aria-labelledby="tab">
+    <section>
+      <h2>Current weather</h2>
+      <div id="weather">Loading…</div>
+    </section>
+    <section>
+      <h2>Tides</h2>
+      <div id="tides">Loading…</div>
+    </section>
+    <p class="note">
+      Tide predictions: <a href="https://tidesandcurrents.noaa.gov/noaatidepredictions.html?id=8469549">NOAA, Cos Cob Harbor</a>,
+      about 1.4 miles from the beach. Weather: <a href="https://forecast.weather.gov/MapClick.php?lat=41.0034&amp;lon=-73.5771">National Weather Service</a>
+      forecast for the beach, current hour.
+    </p>
+  </div>
+</main>
+<script>
+"use strict";
+const STATION = "8469549";              // NOAA: Cos Cob Harbor, CT
+const LAT = 41.0034, LON = -73.5771;    // Greenwich Point Park
+const TZ = "America/New_York";          // always show beach time, whatever the PC's time zone
+const HOUR = 3600000;
+
+const $ = id => document.getElementById(id);
+const timeFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
+const weekdayFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short" });
+const keyFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+
+// Calendar date at the beach, as YYYYMMDD.
+function dayKey(date) {
+  const p = Object.fromEntries(keyFmt.formatToParts(date).map(x => [x.type, x.value]));
+  return p.year + p.month + p.day;
+}
+
+function addDays(key, n) {
+  const d = new Date(Date.UTC(+key.slice(0, 4), +key.slice(4, 6) - 1, +key.slice(6) + n));
+  return d.toISOString().slice(0, 10).replace(/-/g, "");
+}
+
+function dayLabel(key) {
+  const d = new Date(Date.UTC(+key.slice(0, 4), +key.slice(4, 6) - 1, +key.slice(6)));
+  return d.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" });
+}
+
+// Two hours either side of low tide; names the weekday when an end falls on another date.
+function walkingZone(low) {
+  return [-2, 2].map(h => {
+    const t = new Date(low.getTime() + h * HOUR);
+    return timeFmt.format(t) + (dayKey(t) === dayKey(low) ? "" : ` (${weekdayFmt.format(t)})`);
+  }).join(" – ");
+}
+
+async function getJSON(url) {
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+
+async function loadTides() {
+  const today = dayKey(new Date()), tomorrow = addDays(today, 1);
+  // Request in GMT so the ±2 hour arithmetic stays right across clock changes.
+  const data = await getJSON("https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?" + new URLSearchParams({
+    product: "predictions", interval: "hilo", datum: "MLLW", station: STATION,
+    begin_date: today, end_date: addDays(today, 2), time_zone: "gmt", units: "english", format: "json"
+  }));
+  if (!data.predictions) throw new Error(data.error ? data.error.message : "no predictions returned");
+  const tides = data.predictions.map(p => ({ time: new Date(p.t.replace(" ", "T") + "Z"), low: p.type === "L" }));
+
+  let rows = "";
+  for (const [name, key] of [["Today", today], ["Tomorrow", tomorrow]]) {
+    rows += `<tr><th colspan="3" scope="rowgroup">${name}, ${dayLabel(key)}</th></tr>`;
+    for (const t of tides.filter(t => dayKey(t.time) === key)) {
+      rows += `<tr${t.low ? ' class="low"' : ""}><td>${t.low ? "Low" : "High"}</td>` +
+        `<td>${timeFmt.format(t.time)}</td><td>${t.low ? walkingZone(t.time) : ""}</td></tr>`;
+    }
+  }
+  $("tides").innerHTML = `<table><thead><tr><th scope="col">Tide</th><th scope="col">Time</th>` +
+    `<th scope="col">Walking Zone</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// National Weather Service forecast for the beach's own grid square, for the hour we are in now.
+async function loadWeather() {
+  const point = await getJSON(`https://api.weather.gov/points/${LAT},${LON}`);
+  const hourly = await getJSON(point.properties.forecastHourly);
+  const now = Date.now();
+  const h = hourly.properties.periods.find(p => new Date(p.startTime) <= now && now < new Date(p.endTime));
+  if (!h) throw new Error("no forecast for the current hour");
+  $("weather").innerHTML = '<p class="temp"></p><p></p><p></p><p class="note"></p>';
+  const wind = parseInt(h.windSpeed, 10) ? `Wind from ${h.windDirection} at ${h.windSpeed}` : "Calm wind";
+  [`${h.temperature}°${h.temperatureUnit}`, h.shortForecast, wind,
+    `Forecast for ${timeFmt.format(new Date(h.startTime))} – ${timeFmt.format(new Date(h.endTime))}`
+  ].forEach((text, i) => { $("weather").children[i].textContent = text; });
+}
+
+function showError(id, what) {
+  return err => {
+    console.error(err);
+    $(id).innerHTML = '<p class="error"></p>';
+    $(id).firstChild.textContent = `Couldn't load ${what} (${err.message}). Check your internet connection, then reload the page.`;
+  };
+}
+
+loadTides().catch(showError("tides", "tide times"));
+loadWeather().catch(showError("weather", "the weather"));
+</script>
+</body>
+</html>
